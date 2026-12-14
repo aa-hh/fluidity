@@ -28,8 +28,9 @@ enum MenuBarIcon {
         }
     }
 
-    /// Every edge sits on a whole point, so the icon stays sharp at 1x and 2x.
-    private static let pill = CGRect(x: 5, y: 6, width: 18, height: 6)
+    /// Every edge sits on a whole point, so the icon stays sharp at 1x and 2x. The pill is 10 pt
+    /// tall, taller than the 6 pt in `brand/menubar/`, which looked squashed in the menu bar.
+    private static let pill = CGRect(x: 5, y: 4, width: 18, height: 10)
     private static let outline: CGFloat = 1
     private static let line = CGRect(x: 1, y: 8, width: 26, height: 2)
     /// How strong the line is at the icon's left and right edges; it is full strength along the pill.
