@@ -15,6 +15,20 @@ private func withDefaults(_ body: (UserDefaults) throws -> Void) rethrows {
     try body(defaults)
 }
 
+// Turns red if a finished first download is not chosen, deleting the chosen model does not hand over to the
+// other model on this Mac, or a chosen model still on this Mac is replaced.
+@Test(arguments: [
+    (nil, [:], nil),
+    (nil, [.s1Mini: .installed], .s1Mini),
+    (.s1Mini, [.s1Mini: .installed, .rilloCleanup2B: .installed], .s1Mini),
+    (.s1Mini, [.s1Mini: .notInstalled, .rilloCleanup2B: .installed], .rilloCleanup2B),
+    (.s1Mini, [.s1Mini: .notInstalled], .s1Mini),
+    (nil, [.s1Mini: .downloading(downloadedBytes: 1, totalBytes: 2)], nil),
+] as [(CleanupModelID?, [CleanupModelID: ModelState], CleanupModelID?)])
+func localCleanupModelFallsBackToOneOnThisMac(chosen: CleanupModelID?, states: [CleanupModelID: ModelState], expected: CleanupModelID?) {
+    #expect(Settings.usableLocalCleanupModel(chosen: chosen, states: states) == expected)
+}
+
 // Turns red if a fresh install starts with cleanup on without a key, rules other than the default, a saved shortcut or word list, or recordings saved, or reads an unknown live words, speech model, cleanup place, local cleanup model or retention value as anything but the default.
 @Test func freshSettingsUseDefaults() {
     withDefaults { defaults in

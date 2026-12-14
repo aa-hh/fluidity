@@ -194,6 +194,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for await (states, failure) in Observations({ (self.cleanupDownloads.states, self.cleanupDownloads.failure) }) {
                 self.settingsModel.cleanupModelStates = states
                 self.settingsModel.cleanupDownloadFailure = failure.map { ($0.model, $0.reason) }
+                let chosen = self.settingsModel.localCleanupModel
+                if let usable = Settings.usableLocalCleanupModel(chosen: chosen, states: states), usable != chosen {
+                    self.settingsModel.changeLocalCleanupModel(usable)
+                }
             }
         }
         Task {
@@ -265,7 +269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onDownloadCleanupModel = { cleanupDownloads.download($0) }
         model.onCancelCleanupDownload = { cleanupDownloads.cancelDownload($0) }
         model.onDeleteCleanupModel = { id in
-            // Deleting the chosen model is allowed; the choice stays saved and the pane says its model is gone.
+            // Deleting the chosen model is allowed; the other model on this Mac takes over, or with none left
+            // the choice stays saved and the pane says its model is gone.
             do {
                 try cleanupDownloads.delete(id)
             } catch {

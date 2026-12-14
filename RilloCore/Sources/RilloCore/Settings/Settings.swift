@@ -100,6 +100,14 @@ public final class Settings: @unchecked Sendable {
         set { defaults.set(newValue?.rawValue, forKey: Key.localCleanupModel) }
     }
 
+    /// The cleanup model Local should use: the chosen one while it is on this Mac, otherwise the first one that is,
+    /// so a first download or deleting the chosen model leaves a model chosen. With none on this Mac the saved
+    /// choice stands and the settings pane says its model is gone.
+    public static func usableLocalCleanupModel(chosen: CleanupModelID?, states: [CleanupModelID: ModelState]) -> CleanupModelID? {
+        if let chosen, states[chosen] == .installed { return chosen }
+        return CleanupModel.all.first { states[$0.id] == .installed }?.id ?? chosen
+    }
+
     /// Saved only once edited, so users who never edit the rules get a newer default.
     public var cleanupRules: String {
         get { defaults.string(forKey: Key.cleanupRules) ?? Self.defaultCleanupRules }
