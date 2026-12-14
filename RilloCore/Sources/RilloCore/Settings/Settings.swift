@@ -30,9 +30,13 @@ public final class Settings: @unchecked Sendable {
         - Remove filler words such as um and uh, and repeated words the speaker did not mean. \
         Remove "like" only when it is filler, not in "I'd like to" or "it looks like".
         - When the speaker corrects themselves, keep only the correction.
-        - Add punctuation and capital letters. Write numbers as digits where a person typing would.
-        - Keep digits the speech-to-text already wrote. Fix only ones that are clearly broken: \
-        "1030" becomes "10:30", "7.30" becomes "7:30", "12% pixels" becomes "12 pixels".
+        - Add punctuation and capital letters.
+        - Write numbers from one to nine as words and 10 and above as digits, whichever way the \
+        speech-to-text wrote them: "8 days" becomes "eight days", "twelve years old" becomes \
+        "12 years old". Times, dates, money, percentages and measurements always use digits \
+        ("7:30", "$5", "3%", "2 GB").
+        - Fix digits that are clearly broken: "1030" becomes "10:30", "7.30" becomes "7:30", \
+        "12% pixels" becomes "12 pixels".
         - Format spoken lists as numbered lists. An ordinal that names one thing stays a word \
         ("the third option is safest").
         - Spell words from the word list exactly as written there.
