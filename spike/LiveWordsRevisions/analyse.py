@@ -125,7 +125,8 @@ def revisions(run):
                 kinds["word added before the end"] += 1; changed_at.append(j)
             k += 1
         for j in changed_at:
-            up = last_line - lines[min(j, len(lines) - 1)][0]
+            # A preview that comes back empty counts its removals on the line being spoken.
+            up = last_line - lines[min(j, len(lines) - 1)][0] if lines else 0
             key = ["line being spoken", "1 line up", "2 lines up"][up] if up < 3 else "3 or more up"
             back_lines[key] += 1
         if changed_at:
