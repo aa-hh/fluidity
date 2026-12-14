@@ -168,11 +168,42 @@ def frozen_then(frozen, latest):
     return frozen + latest[after:]
 
 
+ANCHOR = int(os.environ.get("ANCHOR", "3"))
+
+
+def give_way(frozen, latest):
+    """Settled words win wherever the line-up is sure: a change with at least ANCHOR matched settled words
+    after it. Nearer the end of the settled words, a one-for-one swap still keeps the settled words; a change
+    in the number of words gives way from there, so a word is never dropped or shown twice for good.
+    Returns the settled words kept and where latest continues after them."""
+    ops = diff(frozen, latest)
+    shift, k = 0, 0
+    while k < len(ops):
+        if ops[k][0] == "keep":
+            k += 1; continue
+        run = []
+        while k < len(ops) and ops[k][0] != "keep":
+            run.append(ops[k]); k += 1
+        left = [o[1] for o in run if o[0] == "drop"]
+        right = [o[2] for o in run if o[0] == "insert"]
+        first = left[0] if left else right[0] - shift
+        if first >= len(frozen):
+            break  # new words after the settled ones
+        anchored = sum(1 for o in ops[k:] if o[0] == "keep") >= ANCHOR
+        if not anchored and len(right) != len(left) and right:
+            return frozen[:first], first + shift
+        if not anchored and left and left[-1] == len(frozen) - 1:
+            return frozen, first + shift + min(len(left), len(right))
+        shift += len(right) - len(left)
+    return frozen, len(frozen) + shift
+
+
 class Option:
     def __init__(self, name, source="full", plain_text=False, match="diff", settle=0, freeze_lines=False,
-                 pause_only=False, lock_lines=False):
+                 pause_only=False, lock_lines=False, give_way=False):
         self.name, self.source, self.plain, self.match = name, source, plain_text, match
         self.settle, self.freeze_lines, self.pause_only, self.lock_lines = settle, freeze_lines, pause_only, lock_lines
+        self.give_way = give_way
 
     def frames(self, run, final_words):
         """What the bubble shows after each preview: (time, words, lines) plus the counts of movement."""
@@ -188,9 +219,16 @@ class Option:
                 if len(recent) == self.settle:
                     while agree < len(latest) and all(agree < len(r) and r[agree] == latest[agree] for r in recent):
                         agree += 1
-                if agree:
-                    frozen = frozen_then(frozen, latest[:agree])
-                target = frozen_then(frozen, latest)
+                if self.give_way:
+                    frozen, start = give_way(frozen, latest)
+                    if agree > start:
+                        extra = latest[start:agree]
+                        frozen, start = frozen + extra, agree
+                    target = frozen + latest[start:]
+                else:
+                    if agree:
+                        frozen = frozen_then(frozen, latest[:agree])
+                    target = frozen_then(frozen, latest)
             elif self.freeze_lines and shown:
                 lines = layout(shown)
                 last = lines[-1][0]
@@ -225,7 +263,10 @@ class Option:
             shown = target
             frames.append([round(t, 3), " ".join(shown)])
         final_plain = plain(run["final"]) if self.plain else run["final"].split()
-        wrong = sum(1 for o in diff(shown, final_plain) if o[0] != "keep")
+        ops = diff(shown, final_plain)
+        wrong = sum(1 for o in ops if o[0] != "keep")
+        # Words the final transcript has that the bubble lacks, beyond one-for-one swaps.
+        self.missing = getattr(self, "missing", 0) + max(0, sum(o[0] == "insert" for o in ops) - sum(o[0] == "drop" for o in ops))
         overflow = 0
         if self.lock_lines and shown:
             lay = layout_locked(shown, breaks)
@@ -243,6 +284,7 @@ OPTIONS = [
     Option("A1 + S3 no punctuation or capitals", plain_text=True),
     Option("A1 + S2 settle after 2 passes agree", settle=2),
     Option("A1 + S2 settle after 3 passes agree", settle=3),
+    Option("A1 + S2 settle 2, give way on word changes", settle=2, give_way=True),
     Option("A1 + A2 freeze lines above", freeze_lines=True),
     Option("A1 + A3 older words change at pauses", pause_only=True),
     Option("A1 + S1 re-run last 4 s only", source="tail4"),
@@ -300,6 +342,7 @@ def main():
                "overflow": overflow_max if opt.lock_lines else None}
         summary.append(row)
         extra = f"  (line runs up to {overflow_max:.0f} pt past the edge)" if opt.lock_lines else ""
+        extra += f"  missing words {getattr(opt, 'missing', 0)}"
         print(f"  {opt.name:44s} {row['changed']:8.1f} {row['slid']:6.1f} {row['changedLine']:13.1f} "
               f"{row['wrong']:12.1%}{extra}")
         if pick and pick["clip"] in source:

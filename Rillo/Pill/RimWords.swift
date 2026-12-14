@@ -161,7 +161,17 @@ nonisolated struct RimWords {
         let live = self.words.filter { !$0.gone }
         var kept: [Word] = []
         var leaving = self.words.filter(\.gone)
-        let ops = Self.diff(live.map(\.text), heard)
+        // Words that already match at the start need no table, so a long dictation costs only its changed tail.
+        let shown = live.map(\.text)
+        var same = 0
+        while same < shown.count, same < heard.count, shown[same] == heard[same] { same += 1 }
+        let ops = (0..<same).map { DiffOp.keep($0, $0) } + Self.diff(Array(shown[same...]), Array(heard[same...])).map {
+            switch $0 {
+            case let .keep(old, new): .keep(old + same, new + same)
+            case let .drop(old): .drop(old + same)
+            case let .insert(new): .insert(new + same)
+            }
+        }
         let lastKeep = ops.lastIndex { if case .keep = $0 { true } else { false } } ?? -1
         var order = 0
         for (step, op) in ops.enumerated() {
