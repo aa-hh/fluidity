@@ -1,3 +1,4 @@
+import Foundation
 import RilloCore
 import RilloTestSupport
 import Testing
@@ -147,5 +148,38 @@ struct AudioCaptureTests {
         #expect(input.stops == 0)
         _ = try capture.start()
         #expect(input.starts == 2)
+    }
+
+    @Test func callWithinLimitGivesUpOnAHungCallAndHandsItsLateValueToLate() async {
+        // Turns red if callWithinLimit waits for the call past its limit, or loses the value of a call that returns late.
+        let release = DispatchSemaphore(value: 0)
+        let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let (lateValues, lateContinuation) = AsyncStream<Int>.makeStream()
+        let clock = clock
+        let waiting = Task.detached {
+            CoreAudioInput.callWithinLimit(.seconds(3), clock: clock) {
+                enteredContinuation.yield()
+                release.wait()
+                return 42
+            } late: { lateContinuation.yield($0) }
+        }
+        for await _ in entered { break }
+        await clock.advance(by: .seconds(3))
+        #expect(await waiting.value == nil)
+
+        release.signal()
+        var late = lateValues.makeAsyncIterator()
+        #expect(await late.next() == 42)
+    }
+
+    @Test func callWithinLimitReturnsAPromptCallsValueAndNeverCallsLate() async {
+        // Turns red if callWithinLimit drops a value that came back in time, or also hands it to late.
+        let (lateValues, lateContinuation) = AsyncStream<Int>.makeStream()
+        let value = CoreAudioInput.callWithinLimit(.seconds(3), clock: clock) { 7 } late: { lateContinuation.yield($0) }
+        #expect(value == 7)
+
+        lateContinuation.finish()
+        var late = lateValues.makeAsyncIterator()
+        #expect(await late.next() == nil)
     }
 }

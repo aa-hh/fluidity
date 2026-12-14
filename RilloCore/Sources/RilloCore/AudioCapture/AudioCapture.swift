@@ -220,7 +220,7 @@ public final class AudioCapture: Sendable {
 
 extension Clock where Duration == Swift.Duration {
     /// Fixes the deadline now, not when the task first runs, so a test's clock advance cannot slip past it.
-    fileprivate func task(after delay: Duration, _ action: @escaping @Sendable () -> Void) -> Task<Void, Never> {
+    func task(after delay: Duration, _ action: @escaping @Sendable () -> Void) -> Task<Void, Never> {
         let deadline = now.advanced(by: delay)
         return Task {
             do {

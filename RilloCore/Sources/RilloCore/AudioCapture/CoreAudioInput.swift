@@ -14,20 +14,23 @@ private let log = Logger(subsystem: "com.rillo.app", category: "audio")
 /// started only for a recording. So the microphone is in use only while recording, and a key press costs one start
 /// call plus the hardware's own delay to the first audio.
 public final class CoreAudioInput: AudioInput, @unchecked Sendable {
-    public enum Failure: Error { case noInputDevice, coreAudio(OSStatus) }
+    public enum Failure: Error { case noInputDevice, coreAudio(OSStatus), startTimedOut }
 
     /// One `start()` until `stop()` or a lost device.
     private final class Session: @unchecked Sendable {
         let handler: @Sendable (AudioInputEvent) -> Void
         let device: String
+        /// The unit `start` started for this recording; audio from any other unit is dropped.
+        let unit: InputUnit
         let startedAt = ContinuousClock.now
         /// Touched only on `queue`.
         var heardAudio = false
         var conversionFailures = 0
 
-        init(handler: @escaping @Sendable (AudioInputEvent) -> Void, device: String) {
+        init(handler: @escaping @Sendable (AudioInputEvent) -> Void, device: String, unit: InputUnit) {
             self.handler = handler
             self.device = device
+            self.unit = unit
         }
     }
 
@@ -62,17 +65,69 @@ public final class CoreAudioInput: AudioInput, @unchecked Sendable {
         }
     }
 
+    /// Runs `call` on its own thread and waits at most `limit` for it, because `AudioOutputUnitStart` can block for
+    /// good, as it did while Audiout's aggregate device was the macOS output. Returns `nil` when the limit passes
+    /// first; if the call returns after that, `late` gets its value once, on the call's thread.
+    public static func callWithinLimit<T: Sendable>(_ limit: Duration, clock: any Clock<Duration>,
+                                                    _ call: @escaping @Sendable () -> T,
+                                                    late: @escaping @Sendable (T) -> Void) -> T? {
+        let decided = NSLock()
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var value: T?
+        nonisolated(unsafe) var returned = false
+        nonisolated(unsafe) var timedOut = false
+        let timer = clock.task(after: limit) {
+            decided.withLock { if !returned { timedOut = true } }
+            done.signal()
+        }
+        Thread.detachNewThread {
+            let result = call()
+            let isLate = decided.withLock {
+                if !timedOut {
+                    value = result
+                    returned = true
+                }
+                return timedOut
+            }
+            if isLate { late(result) } else { done.signal() }
+        }
+        done.wait()
+        guard decided.withLock({ returned }) else { return nil }
+        timer.cancel()
+        return value
+    }
+
+    private static let startLimit: Duration = .seconds(3)
+
     public func start(_ handler: @escaping @Sendable (AudioInputEvent) -> Void) throws {
         try unitLock.withLock {
+            /// Starts `built` for `session`, or drops it and throws if the start call passes `startLimit`.
+            func startWithinLimit(_ built: InputUnit, _ session: Session) throws -> OSStatus {
+                lock.withLock { self.session = session }
+                let status = Self.callWithinLimit(Self.startLimit, clock: ContinuousClock()) {
+                    AudioOutputUnitStart(built.audioUnit)
+                } late: { _ in
+                    built.dispose()
+                }
+                if let status { return status }
+                log.error("input start on \(built.name, privacy: .public) did not return within the time limit; dropping the unit")
+                // Disposing it here would block on the same stuck call. The next start builds a fresh unit.
+                if unit === built { unit = nil }
+                lock.withLock { self.session = nil }
+                throw Failure.startTimedOut
+            }
+
             if unit?.isCurrent(for: wantedDevice()) != true { rebuild() }
             guard let built = unit else { throw Failure.noInputDevice }
-            let session = Session(handler: handler, device: built.name)
-            lock.withLock { self.session = session }
-            var status = AudioOutputUnitStart(built.audioUnit)
+            var session = Session(handler: handler, device: built.name, unit: built)
+            var status = try startWithinLimit(built, session)
             if status != noErr {
                 log.error("input start on \(built.name, privacy: .public) failed (\(status, privacy: .public)); rebuilding")
                 rebuild()
-                status = unit.map { AudioOutputUnitStart($0.audioUnit) } ?? status
+                if let rebuilt = unit {
+                    session = Session(handler: handler, device: rebuilt.name, unit: rebuilt)
+                    status = try startWithinLimit(rebuilt, session)
+                }
             }
             guard status == noErr else {
                 lock.withLock { self.session = nil }
@@ -96,8 +151,8 @@ public final class CoreAudioInput: AudioInput, @unchecked Sendable {
     }
 
     /// On the I/O thread.
-    private func received(_ buffer: AVAudioPCMBuffer) {
-        guard let session = lock.withLock({ self.session }) else { return }
+    private func received(_ buffer: AVAudioPCMBuffer, from sender: InputUnit) {
+        guard let session = lock.withLock({ self.session.flatMap { $0.unit === sender ? $0 : nil } }) else { return }
         nonisolated(unsafe) let buffer = buffer
         queue.async { [self] in
             guard lock.withLock({ self.session === session }) else { return }
@@ -158,12 +213,16 @@ public final class CoreAudioInput: AudioInput, @unchecked Sendable {
     /// Call with `unitLock` held.
     private func build(_ device: AudioDeviceID) {
         do {
-            let built = try InputUnit.make(device: device) { [weak self] in
-                self?.received($0)
-            } onFailure: { [weak self] status in
+            let built = try InputUnit.make(device: device) { [weak self] sender, buffer in
+                self?.received(buffer, from: sender)
+            } onFailure: { [weak self] sender, status in
                 // A format change mid-recording makes every render fail, so the recording ends as lost.
                 guard let self else { return }
-                queue.async { self.inputChanged("audio render failed (\(status))") }
+                queue.async {
+                    // A unit already dropped, such as one whose start timed out, ends nothing.
+                    guard self.unitLock.withLock({ self.unit === sender }) else { return }
+                    self.inputChanged("audio render failed (\(status))")
+                }
             }
             unit = built
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.inputChanged("input device went away") }
@@ -186,14 +245,14 @@ private final class InputUnit: @unchecked Sendable {
     let format: AVAudioFormat
     /// Filled on the I/O thread; each render is copied out before `onBuffer`.
     private let buffer: AVAudioPCMBuffer
-    private let onBuffer: (AVAudioPCMBuffer) -> Void
+    private let onBuffer: (InputUnit, AVAudioPCMBuffer) -> Void
     /// Called on the I/O thread on the first failed render only.
-    private let onFailure: (OSStatus) -> Void
+    private let onFailure: (InputUnit, OSStatus) -> Void
     /// Touched only on the I/O thread.
     private var failed = false
 
     private init(audioUnit: AudioUnit, device: AudioDeviceID, format: AVAudioFormat, buffer: AVAudioPCMBuffer,
-                 onBuffer: @escaping (AVAudioPCMBuffer) -> Void, onFailure: @escaping (OSStatus) -> Void) {
+                 onBuffer: @escaping (InputUnit, AVAudioPCMBuffer) -> Void, onFailure: @escaping (InputUnit, OSStatus) -> Void) {
         self.audioUnit = audioUnit
         self.device = device
         self.name = deviceName(device)
@@ -203,8 +262,8 @@ private final class InputUnit: @unchecked Sendable {
         self.onFailure = onFailure
     }
 
-    static func make(device: AudioDeviceID, onBuffer: @escaping (AVAudioPCMBuffer) -> Void,
-                     onFailure: @escaping (OSStatus) -> Void) throws -> InputUnit {
+    static func make(device: AudioDeviceID, onBuffer: @escaping (InputUnit, AVAudioPCMBuffer) -> Void,
+                     onFailure: @escaping (InputUnit, OSStatus) -> Void) throws -> InputUnit {
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
@@ -270,14 +329,14 @@ private final class InputUnit: @unchecked Sendable {
             guard let data = rendered.mData else { continue }
             to[channel].update(from: data.assumingMemoryBound(to: Float.self), count: Int(frames))
         }
-        onBuffer(copy)
+        onBuffer(self, copy)
         return noErr
     }
 
     private func fail(_ status: OSStatus) -> OSStatus {
         if !failed {
             failed = true
-            onFailure(status)
+            onFailure(self, status)
         }
         return status
     }
