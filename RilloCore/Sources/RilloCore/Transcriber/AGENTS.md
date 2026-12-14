@@ -3,8 +3,8 @@
 ## Purpose
 
 Turns a recording into the live preview and raw transcript. Each speech
-engine is a thin wrapper over its model, in its own file; `Transcriber`
-owns every preview and switching rule.
+engine is a thin wrapper over its model; `Transcriber` owns every
+preview and switching rule.
 
 ## Rules
 
@@ -38,4 +38,5 @@ owns every preview and switching rule.
 - `FluidAudioEngine` → all three protocols over Parakeet TDT v2, Silero and CTC 110M.
 - `UnifiedEngine` → Parakeet Unified 0.6B streaming.
 - `AppleSpeechEngine` → Apple's SpeechAnalyzer.
-- `CompareSession` → one recording through two transcribers, side by side.
+- `CompareSession` → one recording through two transcribers.
+- `SettledPreview` → holds settled preview words.

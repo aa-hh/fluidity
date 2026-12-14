@@ -108,6 +108,8 @@ final class PillPresenter {
     private var simulation = RimSimulation(collapsesWhenDone: true)
     private var extractor = RimFeatureExtractor(attack: RimParameters.approved.attack, release: RimParameters.approved.release)
     private var words = RimWords(measure: { PillWordsView.width(of: $0, size: $1) })
+    /// Keeps words the speech model has settled from changing again while it revises the rest.
+    private var settled = SettledPreview()
     private var reduceMotion = false
     /// Played as the pill appears and as a paste lands; loaded once so playing never waits on the disk.
     private let startSound = NSSound(named: "rillo-start")
@@ -223,6 +225,7 @@ final class PillPresenter {
         // The words of a transcript still waiting in the bubble leave as the new dictation starts.
         if self.words.hasWords, self.state == .flux { self.words.dropAll() } else { self.words.clear() }
         self.showsLoadingNotice = false
+        self.settled = SettledPreview()
         self.extractor.reset()
         self.audio.setActive(true)
         self.enter(.listen)
@@ -233,7 +236,7 @@ final class PillPresenter {
         guard self.state == .listen, self.liveWords != .off else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || self.words.hasWords else { return }
-        self.words.hear(trimmed, reduced: self.reduceMotion)
+        self.words.hear(self.settled.next(trimmed), reduced: self.reduceMotion)
         self.wake()
     }
 

@@ -152,37 +152,53 @@ nonisolated struct RimWords {
         }
     }
 
-    /// A new preview of everything heard so far. Earlier words firm up and take
-    /// any revision; new words arrive one after another and stay light until the
-    /// next preview confirms them.
+    /// A new preview of everything heard so far. Words are matched to the ones shown by what they say, so a
+    /// word the model adds or drops mid-text fades in or out alone instead of shifting every later word's text.
+    /// Earlier words firm up and take any revision; new words at the end arrive one after another and stay
+    /// light until the next preview confirms them.
     mutating func hear(_ text: String, reduced: Bool) {
         let heard = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        var live = self.words.indices.filter { !self.words[$0].gone }
-        for (position, index) in live.enumerated() where position < heard.count {
-            self.words[index].tentative = false
-            if self.words[index].text != heard[position] {
-                self.words[index].text = heard[position]
-                self.words[index].glow = max(self.words[index].glow, 0.3)
+        let live = self.words.filter { !$0.gone }
+        var kept: [Word] = []
+        var leaving = self.words.filter(\.gone)
+        let ops = Self.diff(live.map(\.text), heard)
+        let lastKeep = ops.lastIndex { if case .keep = $0 { true } else { false } } ?? -1
+        var order = 0
+        for (step, op) in ops.enumerated() {
+            switch op {
+            case let .keep(old, new):
+                var word = live[old]
+                word.tentative = false
+                if word.text != heard[new] {
+                    word.text = heard[new]
+                    word.glow = max(word.glow, 0.3)
+                }
+                kept.append(word)
+            case let .drop(old):
+                var word = live[old]
+                Self.fadeOut(&word)
+                leaving.append(word)
+            case let .insert(new):
+                // After the last kept word it is new speech; before it, a revision, shown settled at once.
+                let atEnd = step > lastKeep
+                var word = self.makeWord(heard[new], tentative: atEnd)
+                if atEnd {
+                    word.delay = reduced ? 0 : Float(order) * Self.stagger
+                    order += 1
+                } else {
+                    word.glow = 0.3
+                }
+                if word.delay == 0 { word.appear.target = 1 }
+                kept.append(word)
             }
         }
-        if live.count > heard.count {
-            for index in live[heard.count...] { self.leave(index) }
-            live.removeLast(live.count - heard.count)
-        }
-        if heard.count > live.count {
-            for (order, word) in heard[live.count...].enumerated() {
-                var new = self.makeWord(word, tentative: true)
-                new.delay = reduced ? 0 : Float(order) * Self.stagger
-                if new.delay == 0 { new.appear.target = 1 }
-                self.words.append(new)
-            }
-        }
-        let lines = self.words.map(\.line)
+        self.words = kept + leaving
+        let lines = Dictionary(uniqueKeysWithValues: self.words.map { ($0.id, $0.line) })
         self.layout()
         // Above the pill, a word the revision pushes onto another line fades across instead of sliding diagonally.
         if self.isAbove, !reduced {
             var ghosts: [Word] = []
-            for index in self.words.indices where self.words[index].placed && !self.words[index].gone && self.words[index].line != lines[index] {
+            for index in self.words.indices where self.words[index].placed && !self.words[index].gone && self.words[index].line != lines[self.words[index].id] {
                 if self.words[index].appear.x > 0.05 {
                     var ghost = self.renumbered(self.words[index])
                     Self.fadeOut(&ghost)
