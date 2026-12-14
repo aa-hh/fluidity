@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import RilloCore
 
 /// The live words: what Parakeet hears appears as you speak. In the pill, the
 /// pill grows to fit on the island's size spring and then scrolls, the oldest
@@ -152,37 +153,50 @@ nonisolated struct RimWords {
         }
     }
 
-    /// A new preview of everything heard so far. Earlier words firm up and take
-    /// any revision; new words arrive one after another and stay light until the
-    /// next preview confirms them.
+    /// A new preview of everything heard so far. Words are matched to the ones shown by what they say, so a
+    /// word the model adds or drops mid-text fades in or out alone instead of shifting every later word's text.
+    /// Earlier words firm up and take any revision; new words at the end arrive one after another and stay
+    /// light until the next preview confirms them.
     mutating func hear(_ text: String, reduced: Bool) {
         let heard = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        var live = self.words.indices.filter { !self.words[$0].gone }
-        for (position, index) in live.enumerated() where position < heard.count {
-            self.words[index].tentative = false
-            if self.words[index].text != heard[position] {
-                self.words[index].text = heard[position]
-                self.words[index].glow = max(self.words[index].glow, 0.3)
+        let live = self.words.filter { !$0.gone }
+        var kept: [Word] = []
+        var leaving = self.words.filter(\.gone)
+        var order = 0
+        for step in TranscriptDiff.steps(live.map(\.text), heard, key: Self.norm) {
+            switch step {
+            case let .keep(old, new):
+                var word = live[old]
+                word.tentative = false
+                if word.text != heard[new] {
+                    word.text = heard[new]
+                    word.glow = max(word.glow, 0.3)
+                }
+                kept.append(word)
+            case let .drop(old):
+                var word = live[old]
+                Self.fadeOut(&word)
+                leaving.append(word)
+            case let .insert(new, atEnd):
+                // After the last kept word it is new speech; before it, a revision, shown settled at once.
+                var word = self.makeWord(heard[new], tentative: atEnd)
+                if atEnd {
+                    word.delay = reduced ? 0 : Float(order) * Self.stagger
+                    order += 1
+                } else {
+                    word.glow = 0.3
+                }
+                if word.delay == 0 { word.appear.target = 1 }
+                kept.append(word)
             }
         }
-        if live.count > heard.count {
-            for index in live[heard.count...] { self.leave(index) }
-            live.removeLast(live.count - heard.count)
-        }
-        if heard.count > live.count {
-            for (order, word) in heard[live.count...].enumerated() {
-                var new = self.makeWord(word, tentative: true)
-                new.delay = reduced ? 0 : Float(order) * Self.stagger
-                if new.delay == 0 { new.appear.target = 1 }
-                self.words.append(new)
-            }
-        }
-        let lines = self.words.map(\.line)
+        self.words = kept + leaving
+        let lines = Dictionary(uniqueKeysWithValues: self.words.map { ($0.id, $0.line) })
         self.layout()
         // Above the pill, a word the revision pushes onto another line fades across instead of sliding diagonally.
         if self.isAbove, !reduced {
             var ghosts: [Word] = []
-            for index in self.words.indices where self.words[index].placed && !self.words[index].gone && self.words[index].line != lines[index] {
+            for index in self.words.indices where self.words[index].placed && !self.words[index].gone && self.words[index].line != lines[self.words[index].id] {
                 if self.words[index].appear.x > 0.05 {
                     var ghost = self.renumbered(self.words[index])
                     Self.fadeOut(&ghost)
@@ -365,10 +379,7 @@ nonisolated struct RimWords {
     /// Keep, drop and insert between what was heard and what came back. Ties drop the earlier
     /// occurrence, so "four and five, no actually five and six" loses "four and five no actually" as one run.
     static func diff(_ a: [String], _ b: [String]) -> [DiffOp] {
-        func norm(_ word: String) -> String {
-            String(word.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "'" })
-        }
-        let na = a.map(norm), nb = b.map(norm)
+        let na = a.map(Self.norm), nb = b.map(Self.norm)
         let n = na.count, m = nb.count
         var table = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
         for i in stride(from: n - 1, through: 0, by: -1) {
@@ -392,6 +403,11 @@ nonisolated struct RimWords {
             }
         }
         return ops
+    }
+
+    /// A word as the diffs compare it: lower case, letters, digits and apostrophes only.
+    private static func norm(_ word: String) -> String {
+        String(word.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "'" })
     }
 
     private mutating func layout() {

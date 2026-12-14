@@ -19,6 +19,44 @@ public enum TranscriptDiff {
         }
     }
 
+    /// One step from `left`'s words to `right`'s: a word both have, one only `left` has, or one only `right`
+    /// has. `trailing` marks a word only `right` has that comes after every word the two share.
+    public enum Step: Equatable, Sendable {
+        case keep(Int, Int)
+        case drop(Int)
+        case insert(Int, trailing: Bool)
+    }
+
+    /// The steps from `left` to `right`, matching words whose `key`s are equal. Words that already match at
+    /// the start are stepped over before the comparison table is built, so a long text costs only its tail.
+    public static func steps(_ left: [String], _ right: [String], key: (String) -> String = { $0 }) -> [Step] {
+        var same = 0
+        while same < left.count, same < right.count, key(left[same]) == key(right[same]) { same += 1 }
+        var steps = (0..<same).map { Step.keep($0, $0) }
+        var i = same, j = same
+        let runs = differences(
+            left[same...].joined(separator: " "), right[same...].joined(separator: " "), key: key)
+        for run in runs {
+            let lower = run.leftWords.lowerBound + same
+            while i < lower {
+                steps.append(.keep(i, j))
+                i += 1
+                j += 1
+            }
+            let trailing = run.leftWords.upperBound + same == left.count && run.rightWords.upperBound + same == right.count
+            steps += run.leftWords.map { .drop($0 + same) }
+            steps += run.rightWords.map { .insert($0 + same, trailing: trailing) }
+            i = run.leftWords.upperBound + same
+            j = run.rightWords.upperBound + same
+        }
+        while i < left.count, j < right.count {
+            steps.append(.keep(i, j))
+            i += 1
+            j += 1
+        }
+        return steps
+    }
+
     public static func words(_ text: String) -> [String] {
         text.split(whereSeparator: \.isWhitespace).map(String.init)
     }
