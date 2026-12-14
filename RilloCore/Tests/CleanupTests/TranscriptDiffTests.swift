@@ -86,3 +86,24 @@ struct HistoryComparisonTests {
         #expect(timeline.start(ofWord: 1) == 2)
     }
 }
+
+extension TranscriptDiffTests {
+    @Test(arguments: [
+        // Matching words by position, so one added word changes every later word, turns this red.
+        (["so", "there's", "a", "comma"], ["so", "there's", "not", "a", "comma"],
+         [TranscriptDiff.Step.keep(0, 0), .keep(1, 1), .insert(2, trailing: false), .keep(2, 3), .keep(3, 4)]),
+        // Marking a word dropped mid-text as a change to every later word turns this red.
+        (["move", "it", "to", "Friday"], ["move", "to", "Friday"],
+         [.keep(0, 0), .drop(1), .keep(2, 1), .keep(3, 2)]),
+        // Treating new words after the last shared one as revisions, so they skip fading in one by one, turns this red.
+        (["I", "lack", "the"], ["I", "like", "the", "idea"],
+         [.keep(0, 0), .drop(1), .insert(1, trailing: false), .keep(2, 2), .insert(3, trailing: true)]),
+        // Dropping the key, so a new comma counts as a different word, turns this red.
+        (["a", "lot", "there's"], ["a", "lot,", "there's", "a"],
+         [.keep(0, 0), .keep(1, 1), .keep(2, 2), .insert(3, trailing: true)]),
+    ])
+    func steps(left: [String], right: [String], expected: [TranscriptDiff.Step]) {
+        let key = { (word: String) in word.lowercased().filter { $0.isLetter || $0 == "'" } }
+        #expect(TranscriptDiff.steps(left, right, key: key) == expected)
+    }
+}

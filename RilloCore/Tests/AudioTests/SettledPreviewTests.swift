@@ -33,6 +33,16 @@ struct SettledPreviewTests {
         #expect(preview.next("I went to a store the other day") == "I went to a store the other day")
     }
 
+    @Test func aLongDictationStillLinesUpAfterAWordHeldBackEarlyOn() {
+        // Losing the line-up while walking the older words word by word turns this red.
+        var preview = SettledPreview()
+        let words = (0..<100).map { "w\($0)" }
+        _ = preview.next((words + ["it's", "Friday"]).joined(separator: " "))
+        _ = preview.next((words + ["it's", "Friday"]).joined(separator: " "))
+        let revised = ["w0", "w1", "really"] + words[2...] + ["it", "is", "Thursday", "at", "three"]
+        #expect(preview.next(revised.joined(separator: " ")) == (words + ["it", "is", "Thursday", "at", "three"]).joined(separator: " "))
+    }
+
     @Test func aChangeInWordCountAtTheEndGivesWay() {
         // Keeping the last settled words when the model rewrites them as more words turns this red.
         var preview = SettledPreview()

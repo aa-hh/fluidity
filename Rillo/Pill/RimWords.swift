@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import RilloCore
 
 /// The live words: what Parakeet hears appears as you speak. In the pill, the
 /// pill grows to fit on the island's size spring and then scrolls, the oldest
@@ -161,21 +162,9 @@ nonisolated struct RimWords {
         let live = self.words.filter { !$0.gone }
         var kept: [Word] = []
         var leaving = self.words.filter(\.gone)
-        // Words that already match at the start need no table, so a long dictation costs only its changed tail.
-        let shown = live.map(\.text)
-        var same = 0
-        while same < shown.count, same < heard.count, shown[same] == heard[same] { same += 1 }
-        let ops = (0..<same).map { DiffOp.keep($0, $0) } + Self.diff(Array(shown[same...]), Array(heard[same...])).map {
-            switch $0 {
-            case let .keep(old, new): .keep(old + same, new + same)
-            case let .drop(old): .drop(old + same)
-            case let .insert(new): .insert(new + same)
-            }
-        }
-        let lastKeep = ops.lastIndex { if case .keep = $0 { true } else { false } } ?? -1
         var order = 0
-        for (step, op) in ops.enumerated() {
-            switch op {
+        for step in TranscriptDiff.steps(live.map(\.text), heard, key: Self.norm) {
+            switch step {
             case let .keep(old, new):
                 var word = live[old]
                 word.tentative = false
@@ -188,9 +177,8 @@ nonisolated struct RimWords {
                 var word = live[old]
                 Self.fadeOut(&word)
                 leaving.append(word)
-            case let .insert(new):
+            case let .insert(new, atEnd):
                 // After the last kept word it is new speech; before it, a revision, shown settled at once.
-                let atEnd = step > lastKeep
                 var word = self.makeWord(heard[new], tentative: atEnd)
                 if atEnd {
                     word.delay = reduced ? 0 : Float(order) * Self.stagger
@@ -391,10 +379,7 @@ nonisolated struct RimWords {
     /// Keep, drop and insert between what was heard and what came back. Ties drop the earlier
     /// occurrence, so "four and five, no actually five and six" loses "four and five no actually" as one run.
     static func diff(_ a: [String], _ b: [String]) -> [DiffOp] {
-        func norm(_ word: String) -> String {
-            String(word.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "'" })
-        }
-        let na = a.map(norm), nb = b.map(norm)
+        let na = a.map(Self.norm), nb = b.map(Self.norm)
         let n = na.count, m = nb.count
         var table = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
         for i in stride(from: n - 1, through: 0, by: -1) {
@@ -418,6 +403,11 @@ nonisolated struct RimWords {
             }
         }
         return ops
+    }
+
+    /// A word as the diffs compare it: lower case, letters, digits and apostrophes only.
+    private static func norm(_ word: String) -> String {
+        String(word.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "'" })
     }
 
     private mutating func layout() {

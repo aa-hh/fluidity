@@ -10,6 +10,8 @@ public struct SettledPreview: Sendable {
     /// A change to settled words counts as lined up for sure when at least this many matched settled words
     /// follow it. Nearer the end, a common word such as "the" can match a later one by mistake.
     static let anchor = 3
+    /// How many of the last settled words get a full comparison table; the rest are walked word by word.
+    static let window = 64
 
     private var settled: [String] = []
     private var previous: [String] = []
@@ -37,16 +39,33 @@ public struct SettledPreview: Sendable {
     /// Where the number of words changes without that anchor, they give way from that point, so the bubble
     /// never drops or repeats a word the model added inside them.
     static func line(_ settled: [String], up latest: [String]) -> (kept: [String], start: Int) {
-        // Words that already match at the start need no table: the comparison then costs only the changed tail.
-        var same = 0
-        while same < settled.count, same < latest.count, Self.key(settled[same]) == Self.key(latest[same]) { same += 1 }
-        guard same < settled.count else { return (settled, settled.count) }
+        // Far from the end settled words always win, so they are walked word by word, stepping over a word one
+        // side has and the other lacks; only the last `window` get a comparison table.
+        var i = 0, j = 0
+        walk: while i < settled.count - Self.window, j < latest.count {
+            if Self.key(settled[i]) == Self.key(latest[j]) {
+                i += 1
+                j += 1
+                continue
+            }
+            for (a, b) in [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0), (2, 2)]
+            where i + a + 1 < settled.count && j + b + 1 < latest.count
+                && Self.key(settled[i + a]) == Self.key(latest[j + b])
+                && Self.key(settled[i + a + 1]) == Self.key(latest[j + b + 1])
+            {
+                i += a
+                j += b
+                continue walk
+            }
+            break
+        }
+        guard i < settled.count else { return (settled, j) }
         let runs = TranscriptDiff.differences(
-            settled[same...].joined(separator: " "), latest[same...].joined(separator: " "), key: Self.key)
-        var shift = 0
+            settled[i...].joined(separator: " "), latest[j...].joined(separator: " "), key: Self.key)
+        var shift = j - i
         for (index, run) in runs.enumerated() {
-            let left = (run.leftWords.lowerBound + same)..<(run.leftWords.upperBound + same)
-            let right = (run.rightWords.lowerBound + same)..<(run.rightWords.upperBound + same)
+            let left = (run.leftWords.lowerBound + i)..<(run.leftWords.upperBound + i)
+            let right = (run.rightWords.lowerBound + j)..<(run.rightWords.upperBound + j)
             // A run that starts after the last settled word is new speech.
             guard left.lowerBound < settled.count else { break }
             let laterChanged = runs[(index + 1)...].reduce(0) { $0 + $1.leftWords.count }
